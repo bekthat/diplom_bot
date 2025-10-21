@@ -1,182 +1,265 @@
-import asyncio
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
-from aiogram.filters import CommandStart
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+# main.py — для python-telegram-bot v21.x
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    Application, CommandHandler, CallbackQueryHandler,
+    MessageHandler, filters, ContextTypes
+)
 
-# 🔑 Токен и ID менеджера
-BOT_TOKEN = "8442461431:AAErZUPFVL7Hg08s3aFszFCP7lU72jlgck8"
-MANAGER_ID = 968252978
+TOKEN = "8442461431:AAErZUPFVL7Hg08s3aFszFCP7lU72jlgck8"
+MANAGER_ID = 8246873266
+MANAGER_USERNAME = "@diplomitkz"  # ссылка для клиента
 
-bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-dp = Dispatcher()
-
-# 🧠 Хранилище данных пользователей
-user_data = {}
-
-# 💰 Цены
+# цены
 PRICE_COLLEGE_OLD = 150_000
 PRICE_COLLEGE_NEW = 100_000
 PRICE_UNI_OLD = 300_000
 PRICE_UNI_NEW = 250_000
 
-# 👤 username менеджера (если есть)
-MANAGER_USERNAME = "begzat_doc"  # 👉 укажи username менеджера без @ (или оставь пустым "" если нет)
+# память (in-memory)
+state = {}  # state[user_id] = {lang, waiting_topic(bool), topic, institution, diploma_lang, price_old, price_new}
 
-
-# 🔄 Функция сброса данных
-def reset_user_data(user_id):
-    user_data[user_id] = {
+# ---------- HELPERS ----------
+def reset_state(user_id: int):
+    state[user_id] = {
         "lang": None,
+        "waiting_topic": False,
         "topic": None,
         "institution": None,
-        "discount_price": None
+        "diploma_lang": None,
+        "price_old": None,
+        "price_new": None
     }
 
-
-# 🚀 Старт
-@dp.message(CommandStart())
-async def start(message: types.Message):
-    user_id = message.from_user.id
-    reset_user_data(user_id)
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🇰🇿 Қазақша", callback_data="lang_kz")],
-        [InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang_ru")],
-    ])
-    await message.answer("🈯 Выберите язык дипломной работы:", reply_markup=kb)
-
-
-# 🈯 Выбор языка
-@dp.callback_query(F.data.startswith("lang_"))
-async def set_lang(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    lang = "Казахский" if callback.data == "lang_kz" else "Русский"
-    user_data[user_id]["lang"] = lang
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏫 Колледж", callback_data="inst_college")],
-        [InlineKeyboardButton(text="🎓 Университет", callback_data="inst_university")],
-        [InlineKeyboardButton(text="🔄 Начать заново", callback_data="restart")]
-    ])
-    await callback.message.edit_text(f"✅ Язык дипломной работы: <b>{lang}</b>\n\nТеперь выберите учебное заведение:", reply_markup=kb)
-
-
-# 🏫 Выбор заведения
-@dp.callback_query(F.data.startswith("inst_"))
-async def set_institution(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    if callback.data == "inst_college":
-        user_data[user_id]["institution"] = "Колледж"
-        user_data[user_id]["discount_price"] = PRICE_COLLEGE_NEW
-        price_text = f"<s>{PRICE_COLLEGE_OLD} ₸</s> ➝ <b>{PRICE_COLLEGE_NEW} ₸</b>"
-    else:
-        user_data[user_id]["institution"] = "Университет"
-        user_data[user_id]["discount_price"] = PRICE_UNI_NEW
-        price_text = f"<s>{PRICE_UNI_OLD} ₸</s> ➝ <b>{PRICE_UNI_NEW} ₸</b>"
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ Да", callback_data="topic_yes")],
-        [InlineKeyboardButton(text="❌ Нет", callback_data="topic_no")],
-        [InlineKeyboardButton(text="🔄 Начать заново", callback_data="restart")]
+def mk_lang_kb():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🇷🇺 Русский", callback_data="lang_ru")],
+        [InlineKeyboardButton("🇰🇿 Қазақша", callback_data="lang_kz")]
     ])
 
-    await callback.message.edit_text(
-        f"🏫 Вы выбрали: <b>{user_data[user_id]['institution']}</b>\n"
-        f"💰 Ваша цена со скидкой: {price_text}\n\n"
-        f"📚 У вас уже есть тема дипломной работы?",
-        reply_markup=kb
-    )
-
-
-# 📚 Есть тема диплома
-@dp.callback_query(F.data == "topic_yes")
-async def topic_yes(callback: types.CallbackQuery):
-    await callback.message.answer(
-        "✍️ Введите тему дипломной работы:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 Начать заново", callback_data="restart")]
+def mk_topic_kb(lang_code):
+    # yes/no texts already localized in callback labels
+    if lang_code == "kz":
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Иә", callback_data="topic_yes"),
+             InlineKeyboardButton("❌ Жоқ", callback_data="topic_no")]
         ])
-    )
-    dp.message.register(save_topic, F.text)
-
-
-# 📚 Нет темы диплома
-@dp.callback_query(F.data == "topic_no")
-async def topic_no(callback: types.CallbackQuery):
-    user_id = callback.from_user.id
-    user_data[user_id]["topic"] = "нет"
-    await send_to_manager(user_id)
-    await send_client_success(callback.message)
-
-
-# 💾 Сохранение темы
-async def save_topic(message: types.Message):
-    user_id = message.from_user.id
-    user_data[user_id]["topic"] = message.text
-    await send_to_manager(user_id)
-    await send_client_success(message)
-
-
-# 📩 Отправка данных менеджеру
-async def send_to_manager(user_id):
-    data = user_data[user_id]
-    chat = await bot.get_chat(user_id)
-
-    # 📎 Ссылка на клиента
-    if chat.username:
-        name_link = f'<a href="https://t.me/{chat.username}">{chat.full_name}</a>'
-    else:
-        search_name = chat.full_name.replace(" ", "%20")
-        name_link = f'<a href="https://t.me/share/url?url={search_name}">{chat.full_name}</a>'
-
-    text = (
-        f"📩 <b>Новый заказ!</b>\n"
-        f"👤 Клиент: {name_link}\n"
-        f"🏫 Учебное заведение: {data['institution']}\n"
-        f"🈯 Язык диплома: {data['lang']}\n"
-        f"📚 Тема дипломной работы: {data['topic']}\n"
-        f"💰 Стоимость (со скидкой): <b>{data['discount_price']} ₸</b>"
-    )
-    await bot.send_message(MANAGER_ID, text, disable_web_page_preview=True)
-
-
-# 📤 Сообщение клиенту после оформления
-async def send_client_success(message):
-    # 📎 Ссылка на менеджера
-    if MANAGER_USERNAME:
-        manager_link = f"https://t.me/{MANAGER_USERNAME}"
-    else:
-        manager_link = f"https://t.me/{MANAGER_ID}"
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💬 Написать менеджеру", url=manager_link)],
-        [InlineKeyboardButton(text="🔄 Начать заново", callback_data="restart")]
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Да", callback_data="topic_yes"),
+         InlineKeyboardButton("❌ Нет", callback_data="topic_no")]
     ])
 
-    await message.answer(
-        "✅ Спасибо! Ваш заказ отправлен менеджеру.\n"
-        "Если у вас остались вопросы, вы можете написать менеджеру 👇",
-        reply_markup=kb
+def mk_institution_kb():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🏫 Колледж", callback_data="inst_college"),
+         InlineKeyboardButton("🎓 Университет", callback_data="inst_university")]
+    ])
+
+def mk_diploma_kb(lang_code):
+    if lang_code == "kz":
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("Қазақша", callback_data="diploma_kz"),
+             InlineKeyboardButton("Орысша", callback_data="diploma_ru")]
+        ])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Казахский", callback_data="diploma_kz"),
+         InlineKeyboardButton("Русский", callback_data="diploma_ru")]
+    ])
+
+def mk_confirm_kb():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Оформить заказ", callback_data="confirm_order")],
+        [InlineKeyboardButton("🔄 Начать заново", callback_data="restart")]
+    ])
+
+def mk_client_buttons():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("💬 Написать менеджеру", url=f"https://t.me/{MANAGER_USERNAME.lstrip('@')}")],
+        [InlineKeyboardButton("🔄 Начать заново", callback_data="restart")]
+    ])
+
+# ---------- HANDLERS ----------
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    reset_state(user_id)
+    await update.message.reply_text(
+        "Здравствуйте! / Сәлеметсіз бе!\n\nВыберите язык / Тілді таңдаңыз:",
+        reply_markup=mk_lang_kb()
     )
 
+async def lang_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    lang_code = query.data.split("_")[1]  # 'ru' or 'kz'
+    if user_id not in state:
+        reset_state(user_id)
+    state[user_id]["lang"] = lang_code
+    # ask about topic
+    if lang_code == "kz":
+        await query.edit_message_text("🎓 Сізде диплом жұмысының тақырыбы бар ма?", reply_markup=mk_topic_kb("kz"))
+    else:
+        await query.edit_message_text("🎓 У вас уже есть тема дипломной работы?", reply_markup=mk_topic_kb("ru"))
 
-# 🔄 Перезапуск через кнопку
-@dp.callback_query(F.data == "restart")
-async def restart(callback: types.CallbackQuery):
-    reset_user_data(callback.from_user.id)
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🇰🇿 Қазақша", callback_data="lang_kz")],
-        [InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang_ru")],
-    ])
-    await callback.message.edit_text("🈯 Выберите язык дипломной работы:", reply_markup=kb)
+async def topic_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    if user_id not in state:
+        reset_state(user_id)
+    # callbacks: topic_yes / topic_no
+    if query.data == "topic_yes":
+        state[user_id]["waiting_topic"] = True
+        lang = state[user_id]["lang"]
+        if lang == "kz":
+            await query.edit_message_text("✍️ Жазыңыз: диплом жұмысының тақырыбы")
+        else:
+            await query.edit_message_text("✍️ Напишите тему вашей дипломной работы:")
+    else:
+        # no topic
+        state[user_id]["topic"] = "нет"
+        state[user_id]["waiting_topic"] = False
+        # proceed to institution
+        lang = state[user_id]["lang"]
+        if lang == "kz":
+            await query.edit_message_text("🏫 Оқу орнын таңдаңыз:", reply_markup=mk_institution_kb())
+        else:
+            await query.edit_message_text("🏫 Выберите учебное заведение:", reply_markup=mk_institution_kb())
 
+async def topic_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text = update.message.text.strip()
+    if user_id not in state:
+        return
+    if not state[user_id].get("waiting_topic"):
+        return
+    # Save topic and continue
+    state[user_id]["topic"] = text
+    state[user_id]["waiting_topic"] = False
+    lang = state[user_id]["lang"]
+    if lang == "kz":
+        await update.message.reply_text("🏫 Оқу орнын таңдаңыз:", reply_markup=mk_institution_kb())
+    else:
+        await update.message.reply_text("🏫 Выберите учебное заведение:", reply_markup=mk_institution_kb())
 
-# ▶️ Запуск бота
-async def main():
-    await dp.start_polling(bot)
+async def institution_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    if user_id not in state:
+        reset_state(user_id)
+    choice = query.data.split("_")[1]  # college or university
+    if choice == "college":
+        state[user_id]["institution"] = "Колледж"
+        state[user_id]["price_old"] = PRICE_COLLEGE_OLD
+        state[user_id]["price_new"] = PRICE_COLLEGE_NEW
+    else:
+        state[user_id]["institution"] = "Университет"
+        state[user_id]["price_old"] = PRICE_UNI_OLD
+        state[user_id]["price_new"] = PRICE_UNI_NEW
+    lang = state[user_id]["lang"]
+    # ask diploma language
+    if lang == "kz":
+        await query.edit_message_text("📖 Диплом тілі:", reply_markup=mk_diploma_kb("kz"))
+    else:
+        await query.edit_message_text("📖 Язык дипломной работы:", reply_markup=mk_diploma_kb("ru"))
 
+async def diploma_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    if user_id not in state:
+        reset_state(user_id)
+    code = query.data.split("_")[1]  # kz or ru
+    state[user_id]["diploma_lang"] = "Казахский" if code == "kz" else "Русский"
+    # show summary with prices and confirm button
+    inst = state[user_id].get("institution", "—")
+    topic = state[user_id].get("topic", "—")
+    old = state[user_id].get("price_old", "—")
+    new = state[user_id].get("price_new", "—")
+    lang = state[user_id]["lang"]
+    if lang == "kz":
+        text = (
+            f"📄 Сводка:\n\n"
+            f"🏫 Оқу орны: {inst}\n"
+            f"📚 Тақырыбы: {topic}\n"
+            f"🈯 Диплом тілі: {state[user_id]['diploma_lang']}\n\n"
+            f"💰 Баға: ~{old:,}~ ➝ <b>{new:,} ₸</b>\n\n"
+            "📩 Түймені басып, тапсырысты растаңыз."
+        )
+    else:
+        text = (
+            f"📄 Сводка:\n\n"
+            f"🏫 Учебное заведение: {inst}\n"
+            f"📚 Тема: {topic}\n"
+            f"🈯 Язык диплома: {state[user_id]['diploma_lang']}\n\n"
+            f"💰 Цена: ~{old:,}~ ➝ <b>{new:,} ₸</b>\n\n"
+            "📩 Нажмите кнопку, чтобы оформить заказ."
+        )
+    # use HTML parse to keep bold price
+    await query.edit_message_text(text, reply_markup=mk_confirm_kb(), parse_mode="HTML")
+
+async def confirm_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user = query.from_user
+    user_id = user.id
+    if user_id not in state:
+        reset_state(user_id)
+    data = state[user_id]
+
+    # prepare client link for manager: use username if exists, else tg://user?id=
+    if user.username:
+        client_url = f"https://t.me/{user.username}"
+        client_display = f"@{user.username}"
+        manager_kb = InlineKeyboardMarkup([[InlineKeyboardButton("✉️ Ответить клиенту", url=client_url)]])
+    else:
+        client_url = f"tg://user?id={user_id}"
+        client_display = f"id:{user_id}"
+        manager_kb = InlineKeyboardMarkup([[InlineKeyboardButton("✉️ Открыть чат", url=client_url)]])
+
+    manager_text = (
+        f"📥 *Новый заказ*\n\n"
+        f"👤 Клиент: {user.full_name or client_display}\n"
+        f"🔗 {client_display}\n"
+        f"🆔 {user_id}\n\n"
+        f"📚 Тема: {data.get('topic','нет')}\n"
+        f"🏫 Уч. заведение: {data.get('institution','—')}\n"
+        f"🈯 Язык диплома: {data.get('diploma_lang','—')}\n"
+        f"💰 Итоговая цена: {data.get('price_new','—'):,} ₸"
+    )
+    # send manager
+    await context.bot.send_message(chat_id=MANAGER_ID, text=manager_text, reply_markup=manager_kb, parse_mode="Markdown")
+
+    # send client confirmation with manager link (by username) and restart
+    client_msg = (
+        "✅ Ваш заказ принят! Менеджер скоро свяжется с вами.\n\n"
+        f"Если у вас закрытый профиль — напишите менеджеру сами: {MANAGER_USERNAME}"
+    )
+    await query.edit_message_text(client_msg, reply_markup=mk_client_buttons())
+
+async def restart(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    reset_state(user_id)
+    # send language buttons again
+    await query.edit_message_text("✅ Сброшено. Выберите язык / Тілді таңдаңыз:", reply_markup=mk_lang_kb())
+
+# ---------- main ----------
+def main():
+    app = Application.builder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(lang_choice, pattern="^lang_"))
+    app.add_handler(CallbackQueryHandler(topic_answer, pattern="^topic_"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, topic_message))
+    app.add_handler(CallbackQueryHandler(institution_choice, pattern="^inst_"))
+    app.add_handler(CallbackQueryHandler(diploma_choice, pattern="^diploma_"))
+    app.add_handler(CallbackQueryHandler(confirm_order, pattern="^confirm_order$"))
+    app.add_handler(CallbackQueryHandler(restart, pattern="^restart$"))
+
+    print("Bot started")
+    app.run_polling()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
